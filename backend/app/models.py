@@ -86,6 +86,10 @@ class Document(Base):
         Integer,
         nullable=True
     )
+    extracted_text: Mapped[str | None] = mapped_column(
+    Text,
+    nullable=True
+)
 
     status: Mapped[str] = mapped_column(
         String(30),

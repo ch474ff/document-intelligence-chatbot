@@ -27,3 +27,11 @@ class DocumentResponse(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+class DocumentProcessResponse(BaseModel):
+    id: int
+    filename: str
+    status: str
+    segments_extracted: int
+    character_count: int
+    preview: str

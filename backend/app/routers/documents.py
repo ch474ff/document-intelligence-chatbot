@@ -1,6 +1,10 @@
 
 from pathlib import Path
 from uuid import uuid4
+import logging
+
+from app.services.document_processor import process_document
+from app.schemas import DocumentProcessResponse
 
 from fastapi import (
     APIRouter,
@@ -17,7 +21,7 @@ from app.database import get_db
 from app.models import User, Document
 from app.schemas import DocumentResponse
 
-
+logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api",
     tags=["Documents"]
@@ -244,3 +248,112 @@ def delete_document(
         "message": "Document deleted successfully",
         "document_id": document_id
     }
+
+
+@router.post(
+    "/users/{user_id}/documents/{document_id}/process",
+    response_model=DocumentProcessResponse
+)
+def process_uploaded_document(
+    user_id: int,
+    document_id: int,
+    db: Session = Depends(get_db)
+):
+    # 1. Find the document and verify ownership.
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.user_id == user_id
+        )
+    )
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    # 2. Resolve the original file path.
+    stored_path = (
+        PROJECT_ROOT / document.file_path
+    ).resolve()
+
+    # Prevent paths from escaping the project directory.
+    if not stored_path.is_relative_to(PROJECT_ROOT.resolve()):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid document storage path"
+        )
+
+    if not stored_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Stored document file not found"
+        )
+
+    # 3. Update processing status.
+    document.status = "processing"
+    db.commit()
+
+    try:
+        # 4. Extract text using our document processor.
+        extracted_documents = process_document(
+            file_path=stored_path,
+            filename=document.filename,
+            document_id=document.id
+        )
+
+        # 5. Combine extracted text for initial storage.
+        extracted_text = "\n\n".join(
+            item.page_content
+            for item in extracted_documents
+        )
+
+        # 6. Save extracted text in PostgreSQL.
+        document.extracted_text = extracted_text
+        document.status = "processed"
+
+        db.commit()
+        db.refresh(document)
+
+        return {
+            "id": document.id,
+            "filename": document.filename,
+            "status": document.status,
+            "segments_extracted": len(extracted_documents),
+            "character_count": len(extracted_text),
+            "preview": extracted_text[:1000]
+        }
+
+    except ValueError as exc:
+        db.rollback()
+
+        current_document = db.get(Document, document_id)
+
+        if current_document:
+            current_document.status = "failed"
+            db.commit()
+
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc)
+        )
+
+    except Exception as exc:
+        logger.exception(
+            "Document processing failed: %s",
+            document_id
+        )
+
+        db.rollback()
+
+        current_document = db.get(Document, document_id)
+
+        if current_document:
+            current_document.status = "failed"
+            db.commit()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Document processing failed."
+        ) from exc

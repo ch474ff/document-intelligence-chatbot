@@ -1,0 +1,33 @@
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: #f4f6fb;
+  color: #202536;
+}
+
+.app {
+  min-height: 100vh;
+  padding: 80px 10%;
+}
+
+h1 {
+  font-size: 42px;
+}
+
+.status {
+  margin-top: 40px;
+  padding: 25px;
+  max-width: 450px;
+  background: white;
+  border-radius: 12px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
+}
+
+.status strong {
+  color: #16834b;
+}

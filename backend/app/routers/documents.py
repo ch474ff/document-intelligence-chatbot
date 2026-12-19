@@ -1,0 +1,246 @@
+
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    UploadFile
+)
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import User, Document
+from app.schemas import DocumentResponse
+
+
+router = APIRouter(
+    prefix="/api",
+    tags=["Documents"]
+)
+
+# Project root directory.
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+# Local document storage.
+UPLOAD_DIR = PROJECT_ROOT / "storage" / "uploads"
+
+# Accepted file extensions.
+ALLOWED_EXTENSIONS = {
+    ".pdf",
+    ".docx",
+    ".txt"
+}
+
+# Maximum upload size: 10 MB.
+MAX_FILE_SIZE = 10 * 1024 * 1024
+
+CHUNK_SIZE = 1024 * 1024
+
+
+
+@router.post(
+    "/users/{user_id}/documents",
+    response_model=DocumentResponse,
+    status_code=201
+)
+def upload_document(
+    user_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db)
+):
+    # 1. Verify that the user exists.
+    user = db.get(User, user_id)
+
+    if user is None:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found"
+        )
+
+    # 2. Extract and validate the original filename.
+    original_filename = Path(file.filename or "").name
+
+    extension = Path(original_filename).suffix.lower()
+
+    if extension not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF, DOCX and TXT files are allowed"
+        )
+
+    # 3. Create the storage directory.
+    UPLOAD_DIR.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    # 4. Generate a unique filename.
+    stored_filename = f"{uuid4().hex}{extension}"
+
+    destination = UPLOAD_DIR / stored_filename
+
+    file_size = 0
+
+    try:
+        # 5. Save the uploaded file in chunks.
+        with destination.open("wb") as buffer:
+
+            while True:
+                chunk = file.file.read(CHUNK_SIZE)
+
+                if not chunk:
+                    break
+
+                file_size += len(chunk)
+
+                if file_size > MAX_FILE_SIZE:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="File size exceeds 10 MB"
+                    )
+
+                buffer.write(chunk)
+
+        # 6. Reject empty files.
+        if file_size == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Uploaded file is empty"
+            )
+
+        # 7. Store file information in PostgreSQL.
+        document = Document(
+            user_id=user_id,
+            filename=original_filename,
+            file_path=(
+                Path("storage")
+                / "uploads"
+                / stored_filename
+            ).as_posix(),
+            content_type=(
+                file.content_type or "application/octet-stream"
+            ),
+            file_size=file_size,
+            status="uploaded"
+        )
+
+        db.add(document)
+        db.commit()
+        db.refresh(document)
+
+        return document
+
+    except HTTPException:
+        destination.unlink(missing_ok=True)
+        raise
+
+    except Exception as exc:
+        db.rollback()
+        destination.unlink(missing_ok=True)
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not save uploaded document"
+        ) from exc
+
+
+@router.get(
+    "/users/{user_id}/documents",
+    response_model=list[DocumentResponse]
+)
+def get_user_documents(
+    user_id: int,
+    db: Session = Depends(get_db)
+):
+    user = db.get(User, user_id)
+
+    if user is None:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found"
+        )
+
+    documents = db.scalars(
+        select(Document)
+        .where(Document.user_id == user_id)
+        .order_by(Document.created_at.desc())
+    ).all()
+
+    return documents
+
+
+@router.get(
+    "/users/{user_id}/documents/{document_id}",
+    response_model=DocumentResponse
+)
+def get_document(
+    user_id: int,
+    document_id: int,
+    db: Session = Depends(get_db)
+):
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.user_id == user_id
+        )
+    )
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    return document
+
+
+@router.delete(
+    "/users/{user_id}/documents/{document_id}"
+)
+def delete_document(
+    user_id: int,
+    document_id: int,
+    db: Session = Depends(get_db)
+):
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.user_id == user_id
+        )
+    )
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    # Locate the stored file using its generated filename.
+    stored_path = UPLOAD_DIR / Path(
+        document.file_path
+    ).name
+
+    try:
+        if stored_path.exists():
+            stored_path.unlink()
+
+        db.delete(document)
+        db.commit()
+
+    except Exception as exc:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not delete document"
+        ) from exc
+
+    return {
+        "message": "Document deleted successfully",
+        "document_id": document_id
+    }

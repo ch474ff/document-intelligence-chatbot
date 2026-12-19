@@ -13,6 +13,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
+from sqlalchemy import JSON, UniqueConstraint
 
 
 class User(Base):
@@ -104,8 +105,13 @@ class Document(Base):
 
     # Relationship
     user: Mapped["User"] = relationship(
-        back_populates="documents"
-    )
+        back_populates="documents")
+    chunks: Mapped[list["DocumentChunk"]] = relationship(
+    back_populates="document",
+    cascade="all, delete-orphan",
+    order_by="DocumentChunk.chunk_index",
+)
+    
 
 
 class Conversation(Base):
@@ -186,4 +192,51 @@ class Message(Base):
     # Relationship
     conversation: Mapped["Conversation"] = relationship(
         back_populates="messages"
+    )
+
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id",
+            "chunk_index",
+            name="uq_document_chunk_index"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        primary_key=True
+    )
+
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+
+    chunk_index: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False
+    )
+
+    content: Mapped[str] = mapped_column(
+        Text,
+        nullable=False
+    )
+
+    chunk_metadata: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc)
+    )
+
+    document: Mapped["Document"] = relationship(
+        back_populates="chunks"
     )

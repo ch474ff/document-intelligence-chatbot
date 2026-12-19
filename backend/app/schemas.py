@@ -35,3 +35,18 @@ class DocumentProcessResponse(BaseModel):
     segments_extracted: int
     character_count: int
     preview: str
+
+class ChunkPreview(BaseModel):
+    chunk_index: int
+    page: int | None = None
+    character_count: int
+    preview: str
+
+
+class DocumentChunkingResponse(BaseModel):
+    document_id: int
+    filename: str
+    chunks_created: int
+    chunk_size: int
+    chunk_overlap: int
+    previews: list[ChunkPreview]

@@ -13,6 +13,13 @@ from fastapi import (
     HTTPException,
     UploadFile
 )
+from app.models import DocumentChunk
+from app.schemas import DocumentChunkingResponse
+from app.services.chunking import (
+    split_documents,
+    CHUNK_SIZE,
+    CHUNK_OVERLAP
+)
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -356,4 +363,112 @@ def process_uploaded_document(
         raise HTTPException(
             status_code=500,
             detail="Document processing failed."
+        ) from exc
+
+
+@router.post(
+    "/users/{user_id}/documents/{document_id}/chunk",
+    response_model=DocumentChunkingResponse
+)
+def chunk_uploaded_document(
+    user_id: int,
+    document_id: int,
+    db: Session = Depends(get_db)
+):
+    # 1. Verify document ownership.
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.user_id == user_id
+        )
+    )
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    if document.status != "processed":
+        raise HTTPException(
+            status_code=409,
+            detail="Document must be processed first"
+        )
+
+    # 2. Locate the original file.
+    stored_path = (
+        PROJECT_ROOT / document.file_path
+    ).resolve()
+
+    if not stored_path.is_relative_to(PROJECT_ROOT.resolve()):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid document storage path"
+        )
+
+    if not stored_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Stored document file not found"
+        )
+
+    try:
+        # 3. Re-extract documents from the original file.
+        # This preserves PDF page-level metadata.
+        source_documents = process_document(
+            file_path=stored_path,
+            filename=document.filename,
+            document_id=document.id
+        )
+
+        # 4. Split into smaller documents.
+        chunks = split_documents(source_documents)
+
+        if not chunks:
+            raise ValueError("No chunks generated")
+
+        # 5. Remove previously generated chunks.
+        document.chunks.clear()
+        db.flush()
+
+        # 6. Save the new chunks.
+        previews = []
+
+        for index, chunk in enumerate(chunks):
+
+            chunk_record = DocumentChunk(
+                document_id=document.id,
+                chunk_index=index,
+                content=chunk.page_content,
+                chunk_metadata=dict(chunk.metadata)
+            )
+
+            db.add(chunk_record)
+
+            if index < 5:
+                previews.append({
+                    "chunk_index": index,
+                    "page": chunk.metadata.get("page"),
+                    "character_count": len(chunk.page_content),
+                    "preview": chunk.page_content[:200]
+                })
+
+        # 7. Commit everything.
+        db.commit()
+
+        return {
+            "document_id": document.id,
+            "filename": document.filename,
+            "chunks_created": len(chunks),
+            "chunk_size": CHUNK_SIZE,
+            "chunk_overlap": CHUNK_OVERLAP,
+            "previews": previews
+        }
+
+    except Exception as exc:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Document chunking failed"
         ) from exc
